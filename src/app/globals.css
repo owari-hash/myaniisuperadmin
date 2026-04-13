@@ -1,0 +1,25 @@
+﻿@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply min-h-screen bg-canvas-bg text-slate-100 antialiased;
+}
+
+/* React Flow theming */
+.react-flow__background path {
+  stroke: #1e293b;
+}
+.react-flow__controls {
+  @apply overflow-hidden rounded-lg border border-canvas-border bg-canvas-panel shadow-lg;
+}
+.react-flow__controls-button {
+  @apply border-canvas-border bg-canvas-panel fill-slate-300;
+}
+.react-flow__minimap {
+  @apply rounded-lg border border-canvas-border bg-canvas-panel;
+}
