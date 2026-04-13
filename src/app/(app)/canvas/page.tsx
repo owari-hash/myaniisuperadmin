@@ -139,9 +139,15 @@ function CanvasInner() {
   const [snap, setSnap] = useState(true);
   const [reparentSlot, setReparentSlot] = useState("default");
   const [primaryColor, setPrimaryColor] = useState("#3b82f6");
+  const [secondaryColor, setSecondaryColor] = useState("#1f2937");
+  const [pageBackground, setPageBackground] = useState("");
+  const [fontFamily, setFontFamily] = useState("Inter");
+  const [siteDarkMode, setSiteDarkMode] = useState(true);
   const [inspectOrder, setInspectOrder] = useState("");
   const [inspectTitle, setInspectTitle] = useState("");
   const [inspectSubtitle, setInspectSubtitle] = useState("");
+  const [inspectTextColor, setInspectTextColor] = useState("");
+  const [inspectFontSize, setInspectFontSize] = useState("");
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const [previewDragOver, setPreviewDragOver] = useState(false);
   const [showStructureGraph, setShowStructureGraph] = useState(false);
@@ -193,16 +199,41 @@ function CanvasInner() {
   });
 
   useEffect(() => {
-    const t = designQuery.data?.design?.theme?.primaryColor;
-    if (typeof t === "string" && t) setPrimaryColor(t);
-  }, [designQuery.data?.design?.theme?.primaryColor]);
+    const theme = designQuery.data?.design?.theme;
+    if (!theme || typeof theme !== "object") return;
+    if (typeof theme.primaryColor === "string" && theme.primaryColor.trim()) {
+      setPrimaryColor(theme.primaryColor.trim());
+    }
+    if (typeof theme.secondaryColor === "string" && theme.secondaryColor.trim()) {
+      setSecondaryColor(theme.secondaryColor.trim());
+    }
+    if (typeof theme.fontFamily === "string" && theme.fontFamily.trim()) {
+      setFontFamily(theme.fontFamily.trim());
+    }
+    if (typeof theme.pageBackground === "string") {
+      setPageBackground(theme.pageBackground);
+    }
+    if (typeof theme.darkMode === "boolean") {
+      setSiteDarkMode(theme.darkMode);
+    }
+  }, [
+    designQuery.data?.design?.updatedAt,
+    designQuery.data?.design?.projectName,
+    selectedProject,
+  ]);
 
   const designPatchMut = useMutation({
     mutationFn: () =>
       api.patchDesign(accessToken, selectedProject!, selectedProject!, {
         "theme.primaryColor": primaryColor,
+        "theme.secondaryColor": secondaryColor,
+        "theme.fontFamily": fontFamily,
+        "theme.darkMode": siteDarkMode,
+        "theme.pageBackground": pageBackground.trim(),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["design", selectedProject] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["design", selectedProject] });
+    },
   });
 
   const initial = useMemo(() => treeToGraph(treeQuery.data?.components ?? []), [treeQuery.data?.components]);
@@ -240,8 +271,14 @@ function CanvasInner() {
   });
 
   const textFieldsMut = useMutation({
-    mutationFn: (args: { instanceId: string; fields: Record<string, string> }) =>
+    mutationFn: (args: { instanceId: string; fields: Record<string, string | number> }) =>
       api.postContentAdminText(accessToken, selectedProject!, args.instanceId, args.fields),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["blocks-tree", selectedProject, pageRoute] }),
+  });
+
+  const patchPropsMut = useMutation({
+    mutationFn: (args: { instanceId: string; props: Record<string, unknown> }) =>
+      api.patchComponent(accessToken, selectedProject!, args.instanceId, { props: args.props }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["blocks-tree", selectedProject, pageRoute] }),
   });
 
@@ -359,27 +396,12 @@ function CanvasInner() {
     if (instances.length) reorderMut.mutate(instances);
   }, [edges, nodes, reorderMut]);
 
-  const selected = nodes.find((n) => n.selected);
-
-  useEffect(() => {
-    const raw = selected?.data?.raw as TreeNode | undefined;
-    if (!raw) {
-      setInspectOrder("");
-      setInspectTitle("");
-      setInspectSubtitle("");
-      return;
-    }
-    setInspectOrder(String(raw.order ?? 0));
-    const p = (raw.props || {}) as Record<string, unknown>;
-    setInspectTitle(typeof p.title === "string" ? p.title : "");
-    setInspectSubtitle(typeof p.subtitle === "string" ? p.subtitle : "");
-  }, [selected?.id]);
-
   async function addComponentType(componentType: string) {
     if (!selectedProject) return;
-    const parentId = selected ? String(selected.id) : null;
-    const baseX = selected ? selected.position.x + 40 : 120;
-    const baseY = selected ? selected.position.y + 140 : 120;
+    const parentId = selectedInstanceId;
+    const graphNode = parentId ? nodes.find((n) => n.id === parentId) : null;
+    const baseX = graphNode ? graphNode.position.x + 40 : 120;
+    const baseY = graphNode ? graphNode.position.y + 140 : 120;
     const x = snap ? snapValue(baseX, grid) : baseX;
     const y = snap ? snapValue(baseY, grid) : baseY;
     await createMut.mutateAsync({
@@ -395,6 +417,52 @@ function CanvasInner() {
     const roots = treeQuery.data?.components ?? [];
     return flattenTree(roots);
   }, [treeQuery.data?.components]);
+
+  const selectedForInspector = useMemo(() => {
+    if (!selectedInstanceId) return null;
+    const roots = treeQuery.data?.components ?? [];
+    return collectTreeNodes(roots).find((n) => n.instanceId === selectedInstanceId) ?? null;
+  }, [treeQuery.data?.components, selectedInstanceId]);
+
+  useEffect(() => {
+    const raw = selectedForInspector;
+    if (!raw) {
+      setInspectOrder("");
+      setInspectTitle("");
+      setInspectSubtitle("");
+      setInspectTextColor("");
+      setInspectFontSize("");
+      return;
+    }
+    setInspectOrder(String(raw.order ?? 0));
+    const p = (raw.props || {}) as Record<string, unknown>;
+    setInspectTitle(typeof p.title === "string" ? p.title : "");
+    setInspectSubtitle(typeof p.subtitle === "string" ? p.subtitle : "");
+    setInspectTextColor(typeof p.textColor === "string" ? p.textColor : "");
+    const fs = p.fontSize;
+    setInspectFontSize(
+      typeof fs === "number" && Number.isFinite(fs)
+        ? String(fs)
+        : typeof fs === "string"
+          ? fs
+          : "",
+    );
+  }, [selectedForInspector?.instanceId]);
+
+  useEffect(() => {
+    if (!selectedInstanceId) return;
+    const exists = flatComponents.some((c) => c.instanceId === selectedInstanceId);
+    if (!exists) setSelectedInstanceId(null);
+  }, [flatComponents, selectedInstanceId]);
+
+  useEffect(() => {
+    setNodes((nds) =>
+      nds.map((n) => ({
+        ...n,
+        selected: Boolean(selectedInstanceId && n.id === selectedInstanceId),
+      })),
+    );
+  }, [selectedInstanceId, treeQuery.data?.components, setNodes]);
 
   const design: WebsiteDesign | null = useMemo(() => {
     const d = designQuery.data?.design;
@@ -412,6 +480,10 @@ function CanvasInner() {
         : theme.customTokens instanceof Map
           ? Object.fromEntries(Array.from(theme.customTokens.entries()) as [string, string][])
           : {};
+    const pageBg =
+      typeof theme.pageBackground === "string" && theme.pageBackground.trim()
+        ? theme.pageBackground.trim()
+        : undefined;
     return {
       projectName: d.projectName || selectedProject,
       domain: d.domain,
@@ -420,6 +492,7 @@ function CanvasInner() {
         secondaryColor: theme.secondaryColor,
         fontFamily: theme.fontFamily,
         darkMode: theme.darkMode ?? true,
+        ...(pageBg ? { pageBackground: pageBg } : {}),
         customTokens,
       },
       pages: (d.pages || []).map((p) => ({
@@ -456,11 +529,38 @@ function CanvasInner() {
     };
   }, [design, treeQuery.data?.components, treeQuery.dataUpdatedAt]);
 
+  useEffect(() => {
+    const root = previewScrollRef.current;
+    if (!root) return;
+    root.querySelectorAll<HTMLElement>("[data-live-editor-selected]").forEach((el) => {
+      el.removeAttribute("data-live-editor-selected");
+      el.style.outline = "";
+      el.style.outlineOffset = "";
+    });
+    if (!selectedInstanceId) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(selectedInstanceId)
+        : selectedInstanceId.replace(/"/g, '\\"');
+    const el = root.querySelector<HTMLElement>(`[data-instance-id="${escaped}"]`);
+    if (el) {
+      el.setAttribute("data-live-editor-selected", "1");
+      el.style.outline = "2px solid rgb(56, 189, 248)";
+      el.style.outlineOffset = "2px";
+    }
+  }, [selectedInstanceId, treeQuery.data?.components]);
+
+  useEffect(() => {
+    if (!showStructureGraph) return;
+    const id = requestAnimationFrame(() => fitView({ padding: 0.15 }));
+    return () => cancelAnimationFrame(id);
+  }, [showStructureGraph, treeQuery.data?.components, fitView]);
+
   const typeEntries = (typesQuery.data?.components ?? []) as Array<{ type?: string; name?: string }>;
 
   return (
     <div className="flex h-[calc(100vh-52px)] min-h-[560px]">
-      <aside className="w-64 shrink-0 overflow-y-auto border-r border-canvas-border bg-canvas-panel p-3">
+      <aside className="flex w-72 shrink-0 flex-col overflow-y-auto border-r border-canvas-border bg-canvas-panel p-3">
         <div className="space-y-2 text-xs">
           <label className="block text-slate-500">Project</label>
           <select
@@ -498,19 +598,35 @@ function CanvasInner() {
           />
           {routesQuery.isLoading ? <p className="text-[10px] text-slate-600">Loading routes…</p> : null}
         </div>
-        <div className="mt-4 space-y-2 text-xs">
-          <label className="block text-slate-500">Reparent slot (new edges)</label>
-          <input
-            className="w-full rounded-md border border-canvas-border bg-canvas-bg px-2 py-1.5 font-mono text-slate-100"
-            value={reparentSlot}
-            onChange={(e) => setReparentSlot(e.target.value)}
-            placeholder="default"
-          />
+        <div className="mt-3 rounded-md border border-canvas-border bg-canvas-bg/60 p-2 text-[10px] text-slate-400">
+          <label className="flex cursor-pointer items-center gap-2 text-slate-300">
+            <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+            Snap grid (drops &amp; graph drags)
+          </label>
+          <label className="mt-2 flex cursor-pointer items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={showStructureGraph}
+              onChange={(e) => setShowStructureGraph(e.target.checked)}
+            />
+            Show structure graph (reparent with edges)
+          </label>
         </div>
+        {showStructureGraph ? (
+          <div className="mt-4 space-y-2 text-xs">
+            <label className="block text-slate-500">Reparent slot (new edges)</label>
+            <input
+              className="w-full rounded-md border border-canvas-border bg-canvas-bg px-2 py-1.5 font-mono text-slate-100"
+              value={reparentSlot}
+              onChange={(e) => setReparentSlot(e.target.value)}
+              placeholder="default"
+            />
+          </div>
+        ) : null}
         <div className="mt-6">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Palette</h3>
           <p className="mt-1 text-[10px] text-slate-500">
-            Click to add under selected canvas node, or drag onto the live preview to place at drop position (root).
+            Drag types onto the live template, or click to add under the selected block.
           </p>
           <ul className="mt-2 max-h-48 space-y-1 overflow-auto">
             {typeEntries.map((t, idx) => {
@@ -534,35 +650,118 @@ function CanvasInner() {
             })}
           </ul>
         </div>
+        <div className="mt-6 space-y-3 border-t border-canvas-border pt-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Site &amp; page</h3>
+          <p className="text-[10px] text-slate-600">
+            Theme and main page shell. Save to update the live preview (after refetch).
+          </p>
+          <label className="block text-[10px] text-slate-500">Primary</label>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={/^#[0-9A-Fa-f]{6}$/i.test(primaryColor) ? primaryColor : "#3b82f6"}
+              onChange={(e) => setPrimaryColor(e.target.value)}
+              className="h-8 w-12 cursor-pointer rounded border border-canvas-border bg-transparent"
+            />
+            <input
+              className="min-w-0 flex-1 rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-[11px] text-slate-100"
+              value={primaryColor}
+              onChange={(e) => setPrimaryColor(e.target.value)}
+            />
+          </div>
+          <label className="block text-[10px] text-slate-500">Secondary</label>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              value={/^#[0-9A-Fa-f]{6}$/i.test(secondaryColor) ? secondaryColor : "#1f2937"}
+              onChange={(e) => setSecondaryColor(e.target.value)}
+              className="h-8 w-12 cursor-pointer rounded border border-canvas-border bg-transparent"
+            />
+            <input
+              className="min-w-0 flex-1 rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-[11px] text-slate-100"
+              value={secondaryColor}
+              onChange={(e) => setSecondaryColor(e.target.value)}
+            />
+          </div>
+          <label className="block text-[10px] text-slate-500">Page background (CSS)</label>
+          <div className="flex items-center gap-2">
+            <input
+              type="color"
+              aria-label="Page background"
+              value={
+                /^#[0-9A-Fa-f]{6}$/i.test(pageBackground)
+                  ? pageBackground
+                  : "#ffffff"
+              }
+              onChange={(e) => setPageBackground(e.target.value)}
+              className="h-8 w-12 cursor-pointer rounded border border-canvas-border bg-transparent"
+            />
+            <input
+              className="min-w-0 flex-1 rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-[11px] text-slate-100"
+              value={pageBackground}
+              onChange={(e) => setPageBackground(e.target.value)}
+              placeholder="#f8fafc or transparent"
+            />
+          </div>
+          <label className="block text-[10px] text-slate-500">Font family</label>
+          <input
+            className="w-full rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-[11px] text-slate-100"
+            value={fontFamily}
+            onChange={(e) => setFontFamily(e.target.value)}
+            placeholder="Inter, system-ui, sans-serif"
+          />
+          <label className="flex cursor-pointer items-center gap-2 text-[10px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={siteDarkMode}
+              onChange={(e) => setSiteDarkMode(e.target.checked)}
+              className="rounded border-canvas-border"
+            />
+            Dark mode (site)
+          </label>
+          <button
+            type="button"
+            disabled={!selectedProject || designPatchMut.isPending}
+            onClick={() => designPatchMut.mutate()}
+            className="w-full rounded-md bg-sky-600 px-2 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+          >
+            {designPatchMut.isPending ? "Saving…" : "Save site design"}
+          </button>
+          {designPatchMut.isError ? (
+            <p className="text-[10px] text-red-400">{(designPatchMut.error as Error).message}</p>
+          ) : null}
+        </div>
+
         <div className="mt-6 space-y-2 border-t border-canvas-border pt-4">
           <button
             type="button"
             className="w-full rounded-md bg-slate-800 py-2 text-xs text-white hover:bg-slate-700"
-            onClick={() => selected && deleteMut.mutate(String(selected.id))}
-            disabled={!selected || deleteMut.isPending}
+            onClick={() => selectedInstanceId && deleteMut.mutate(selectedInstanceId)}
+            disabled={!selectedInstanceId || deleteMut.isPending}
           >
             Delete selected
           </button>
-          <button
-            type="button"
-            className="w-full rounded-md bg-slate-800 py-2 text-xs text-white hover:bg-slate-700"
-            onClick={syncSiblingOrder}
-            disabled={reorderMut.isPending}
-          >
-            Sync sibling order
-          </button>
+          {showStructureGraph ? (
+            <button
+              type="button"
+              className="w-full rounded-md bg-slate-800 py-2 text-xs text-white hover:bg-slate-700"
+              onClick={syncSiblingOrder}
+              disabled={reorderMut.isPending}
+            >
+              Sync sibling order (graph Y)
+            </button>
+          ) : null}
         </div>
 
         <div className="mt-6 space-y-3 border-t border-canvas-border pt-4 text-xs">
           <h3 className="font-semibold uppercase tracking-wide text-slate-500">Inspector</h3>
-          {!selected ? (
-            <p className="text-[10px] text-slate-600">Select a node on the canvas.</p>
+          {!selectedForInspector ? (
+            <p className="text-[10px] text-slate-600">Click a block in the live template (or open graph).</p>
           ) : (
             <>
-              <p className="break-all font-mono text-[10px] text-slate-500">{String(selected.data.instanceId)}</p>
+              <p className="break-all font-mono text-[10px] text-slate-500">{String(selectedForInspector.instanceId)}</p>
               <p className="text-[10px] text-slate-500">
-                slot {(selected.data.raw as TreeNode).slot ?? "—"} · parent{" "}
-                {(selected.data.raw as TreeNode).parentId ?? "null"}
+                slot {selectedForInspector.slot ?? "—"} · parent {selectedForInspector.parentId ?? "null"}
               </p>
               <label className="block text-slate-500">order</label>
               <div className="flex gap-1">
@@ -579,8 +778,8 @@ function CanvasInner() {
                   disabled={patchOrderMut.isPending}
                   onClick={() => {
                     const o = Number.parseInt(inspectOrder, 10);
-                    if (!Number.isFinite(o) || o < 0) return;
-                    patchOrderMut.mutate({ instanceId: String(selected.id), order: o });
+                    if (!Number.isFinite(o) || o < 0 || !selectedInstanceId) return;
+                    patchOrderMut.mutate({ instanceId: selectedInstanceId, order: o });
                   }}
                 >
                   Set
@@ -603,139 +802,111 @@ function CanvasInner() {
                 className="mt-1 w-full rounded-md bg-sky-700 py-1.5 text-[11px] text-white hover:bg-sky-600"
                 disabled={textFieldsMut.isPending}
                 onClick={() => {
-                  const fields: Record<string, string> = {};
+                  const fields: Record<string, string | number> = {};
                   if (inspectTitle.trim()) fields.title = inspectTitle.trim();
                   if (inspectSubtitle.trim()) fields.subtitle = inspectSubtitle.trim();
-                  if (Object.keys(fields).length === 0) return;
-                  textFieldsMut.mutate({ instanceId: String(selected.id), fields });
+                  if (inspectTextColor.trim()) fields.textColor = inspectTextColor.trim();
+                  const fs = Number.parseFloat(inspectFontSize);
+                  if (inspectFontSize.trim() && Number.isFinite(fs)) fields.fontSize = fs;
+                  if (Object.keys(fields).length === 0 || !selectedInstanceId) return;
+                  textFieldsMut.mutate({ instanceId: selectedInstanceId, fields });
                 }}
               >
-                Merge text into props
+                Merge text & styles (content-admin POST)
               </button>
               {textFieldsMut.isError ? (
                 <p className="text-[10px] text-red-400">{(textFieldsMut.error as Error).message}</p>
+              ) : null}
+              <label className="mt-3 block text-slate-500">textColor (hex or CSS)</label>
+              <div className="flex gap-1">
+                <input
+                  type="color"
+                  aria-label="Pick text color"
+                  className="h-8 w-10 shrink-0 cursor-pointer rounded border border-canvas-border bg-transparent"
+                  value={/^#[0-9A-Fa-f]{6}$/.test(inspectTextColor) ? inspectTextColor : "#000000"}
+                  onChange={(e) => setInspectTextColor(e.target.value)}
+                />
+                <input
+                  className="min-w-0 flex-1 rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-[11px] text-slate-100"
+                  value={inspectTextColor}
+                  onChange={(e) => setInspectTextColor(e.target.value)}
+                  placeholder="#111827 or rgb(...)"
+                />
+              </div>
+              <label className="mt-2 block text-slate-500">fontSize (px)</label>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                className="w-full rounded-md border border-canvas-border bg-canvas-bg px-2 py-1 font-mono text-slate-100"
+                value={inspectFontSize}
+                onChange={(e) => setInspectFontSize(e.target.value)}
+                placeholder="e.g. 18"
+              />
+              <button
+                type="button"
+                className="mt-1 w-full rounded-md bg-violet-700 py-1.5 text-[11px] text-white hover:bg-violet-600"
+                disabled={patchPropsMut.isPending || !selectedInstanceId}
+                onClick={() => {
+                  if (!selectedInstanceId) return;
+                  const props: Record<string, unknown> = {};
+                  if (inspectTextColor.trim()) props.textColor = inspectTextColor.trim();
+                  const fs = Number.parseFloat(inspectFontSize);
+                  if (inspectFontSize.trim() && Number.isFinite(fs)) props.fontSize = fs;
+                  if (Object.keys(props).length === 0) return;
+                  patchPropsMut.mutate({ instanceId: selectedInstanceId, props });
+                }}
+              >
+                Save block styles (core PATCH)
+              </button>
+              {patchPropsMut.isError ? (
+                <p className="text-[10px] text-red-400">{(patchPropsMut.error as Error).message}</p>
               ) : null}
             </>
           )}
         </div>
       </aside>
 
-      <div className="relative flex-1 pl-6 pt-6">
-        {showRulers ? (
-          <>
-            <div
-              className="pointer-events-none absolute bottom-0 left-0 top-6 z-[5] w-6 border-r border-slate-600 bg-canvas-panel/95"
-              style={{
-                backgroundImage:
-                  "repeating-linear-gradient(0deg, transparent, transparent 23px, rgb(51 65 85) 23px, rgb(51 65 85) 24px)",
-              }}
-              aria-hidden
-            />
-            <div
-              className="pointer-events-none absolute left-6 right-0 top-0 z-[5] h-6 border-b border-slate-600 bg-canvas-panel/95"
-              style={{
-                backgroundImage:
-                  "repeating-linear-gradient(90deg, transparent, transparent 23px, rgb(51 65 85) 23px, rgb(51 65 85) 24px)",
-              }}
-              aria-hidden
-            />
-          </>
-        ) : null}
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          onNodeDragStop={onNodeDragStop}
-          nodeTypes={nodeTypes}
-          fitView
-          snapToGrid={snap}
-          snapGrid={[grid, grid]}
-          className="bg-canvas-bg"
-        >
-          {showGrid ? <Background gap={grid} size={1} color="#1e293b" /> : null}
-          <Controls />
-          <MiniMap
-            nodeStrokeWidth={2}
-            className="!bg-canvas-panel"
-            maskColor="rgba(15, 23, 42, 0.85)"
-          />
-          <Panel position="top-right" className="flex flex-col gap-2">
-            <div className="flex flex-wrap gap-2 rounded-lg border border-canvas-border bg-canvas-panel/95 p-2 shadow-lg backdrop-blur">
-              <label className="flex items-center gap-2 text-xs text-slate-300">
-                <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
-                Grid
-              </label>
-              <label className="flex items-center gap-2 text-xs text-slate-300">
-                <input type="checkbox" checked={showRulers} onChange={(e) => setShowRulers(e.target.checked)} />
-                Rulers
-              </label>
-              <label className="flex items-center gap-2 text-xs text-slate-300">
-                <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
-                Snap
-              </label>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-                onClick={runDagre}
-              >
-                Auto layout
-              </button>
-              <button
-                type="button"
-                className="rounded-md border border-canvas-border bg-canvas-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-                onClick={() => void persistDagrePositions()}
-              >
-                Save layout
-              </button>
-            </div>
-          </Panel>
-        </ReactFlow>
-      </div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-canvas-border bg-canvas-panel px-4 py-2">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Live template</h2>
+            <p className="text-[10px] text-slate-500">
+              Real-time site preview — click blocks to select, drag palette or blocks to place/move
+            </p>
+          </div>
+          <span className="font-mono text-[10px] text-slate-500">
+            {pageRoute} · {flatComponents.length} blocks
+          </span>
+        </header>
 
-      <aside className="w-[420px] shrink-0 overflow-y-auto border-l border-canvas-border bg-canvas-panel p-3">
-        <h3 className="text-sm font-semibold text-white">Design preview</h3>
-        <p className="mt-1 text-[10px] text-slate-500">
-          CMSPage - route {pageRoute} - {flatComponents.length} instances
-        </p>
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          <label className="block text-[10px] text-slate-500">
-            <span className="mb-0.5 block">Primary color</span>
-            <input
-              type="color"
-              value={primaryColor}
-              onChange={(e) => setPrimaryColor(e.target.value)}
-              className="h-8 w-14 cursor-pointer rounded border border-canvas-border bg-transparent"
-            />
-          </label>
-          <button
-            type="button"
-            disabled={!selectedProject || designPatchMut.isPending}
-            onClick={() => designPatchMut.mutate()}
-            className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            {designPatchMut.isPending ? "Saving…" : "Save design"}
-          </button>
-        </div>
-        {designPatchMut.isError ? (
-          <p className="mt-1 text-[10px] text-red-400">{(designPatchMut.error as Error).message}</p>
-        ) : null}
         <div
           ref={previewScrollRef}
-          className={`relative mt-3 h-[480px] overflow-auto rounded-lg border bg-white ${
-            previewDragOver ? "border-sky-400 ring-2 ring-sky-500/60" : "border-canvas-border"
+          className={`relative min-h-0 flex-1 overflow-auto bg-slate-300/30 dark:bg-slate-950 ${
+            previewDragOver ? "ring-2 ring-inset ring-sky-500" : ""
           }`}
+          onClickCapture={(e) => {
+            const el = (e.target as HTMLElement).closest("[data-instance-id]");
+            if (!el) {
+              setSelectedInstanceId(null);
+              return;
+            }
+            const id = el.getAttribute("data-instance-id");
+            if (id) setSelectedInstanceId(id);
+          }}
           onDragEnter={(e) => {
             if (!previewDropKind(e.dataTransfer)) return;
             e.preventDefault();
             setPreviewDragOver(true);
           }}
           onDragLeave={(e) => {
-            const related = e.relatedTarget as Node | null;
-            if (related && previewScrollRef.current?.contains(related)) return;
+            const related = e.relatedTarget;
+            if (
+              related instanceof globalThis.Node &&
+              previewScrollRef.current?.contains(related)
+            ) {
+              return;
+            }
             setPreviewDragOver(false);
           }}
           onDragOver={(e) => {
@@ -747,25 +918,91 @@ function CanvasInner() {
           onDrop={handlePreviewDrop}
         >
           {design ? (
-            <div className="origin-top scale-[0.55] transform">
+            <div className="min-h-full bg-white">
               <CMSPage design={design} route={pageRoute} componentInstances={flatComponents} />
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center bg-slate-950 p-4 text-center text-xs text-slate-500">
+            <div className="flex min-h-[320px] items-center justify-center bg-slate-950 p-4 text-center text-xs text-slate-500">
               {designQuery.isLoading ? "Loading design…" : "No design for this project."}
             </div>
           )}
         </div>
-        <div className="mt-4 rounded-md border border-canvas-border bg-canvas-bg/80 p-3 text-[11px] text-slate-400">
-          <p>Connect parent (source, bottom handle) to child (top handle) to reparent via PATCH.</p>
-          <p className="mt-2">Drag nodes to update freeform positions; `_canvas` merges on save.</p>
-          <p className="mt-2">
-            <strong>Live preview:</strong> drag a palette type onto the preview to create a root block at that spot; drag
-            any preview block (requires <code className="text-sky-500">@cms-builder/core</code> 1.1.14+) to move its{" "}
-            <code className="text-sky-500">_canvas</code> position.
-          </p>
-        </div>
-      </aside>
+
+        {showStructureGraph ? (
+          <div className="relative h-[min(320px,38vh)] shrink-0 border-t border-canvas-border bg-canvas-bg">
+            {showRulers ? (
+              <>
+                <div
+                  className="pointer-events-none absolute bottom-0 left-0 top-0 z-[5] w-5 border-r border-slate-600 bg-canvas-panel/95"
+                  style={{
+                    backgroundImage:
+                      "repeating-linear-gradient(0deg, transparent, transparent 23px, rgb(51 65 85) 23px, rgb(51 65 85) 24px)",
+                  }}
+                  aria-hidden
+                />
+                <div
+                  className="pointer-events-none absolute left-5 right-0 top-0 z-[5] h-5 border-b border-slate-600 bg-canvas-panel/95"
+                  style={{
+                    backgroundImage:
+                      "repeating-linear-gradient(90deg, transparent, transparent 23px, rgb(51 65 85) 23px, rgb(51 65 85) 24px)",
+                  }}
+                  aria-hidden
+                />
+              </>
+            ) : null}
+            <ReactFlow
+              nodes={nodes}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={onConnect}
+              onNodeClick={(_, node) => setSelectedInstanceId(node.id)}
+              onNodeDragStop={onNodeDragStop}
+              nodeTypes={nodeTypes}
+              fitView
+              snapToGrid={snap}
+              snapGrid={[grid, grid]}
+              className="bg-canvas-bg"
+            >
+              {showGrid ? <Background gap={grid} size={1} color="#1e293b" /> : null}
+              <Controls position="top-left" />
+              <MiniMap
+                nodeStrokeWidth={2}
+                className="!bg-canvas-panel"
+                maskColor="rgba(15, 23, 42, 0.85)"
+              />
+              <Panel position="top-right" className="flex flex-col gap-2">
+                <div className="flex flex-wrap gap-2 rounded-lg border border-canvas-border bg-canvas-panel/95 p-2 shadow-lg backdrop-blur">
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
+                    Grid
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input type="checkbox" checked={showRulers} onChange={(e) => setShowRulers(e.target.checked)} />
+                    Rulers
+                  </label>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    className="rounded-md bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                    onClick={runDagre}
+                  >
+                    Auto layout
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-md border border-canvas-border bg-canvas-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                    onClick={() => void persistDagrePositions()}
+                  >
+                    Save layout
+                  </button>
+                </div>
+              </Panel>
+            </ReactFlow>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

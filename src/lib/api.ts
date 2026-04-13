@@ -58,6 +58,7 @@ export type ComponentRecord = {
   slot: string | null;
   order: number;
   props: Record<string, unknown>;
+  updatedAt?: string;
 };
 
 export type TreeNode = ComponentRecord & {
@@ -72,6 +73,7 @@ export type DesignRecord = {
     secondaryColor: string;
     fontFamily: string;
     darkMode: boolean;
+    pageBackground?: string;
     customTokens?: Record<string, string>;
   };
   pages: Array<{ route: string; title?: string; description?: string }>;
@@ -229,7 +231,7 @@ export const api = {
     accessToken: string,
     projectId: string,
     instanceId: string,
-    fields: Record<string, string>,
+    fields: Record<string, string | number>,
   ) {
     return requestJson<{ success: boolean; component: ComponentRecord }>(
       `/content-admin/blocks/${encodeURIComponent(instanceId)}/text`,
